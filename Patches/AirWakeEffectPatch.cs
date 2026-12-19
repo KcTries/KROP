@@ -534,9 +534,12 @@ namespace QOL_Realisim_Fixes.Patches
             ParticleSystem.ColorOverLifetimeModule colorOverLifetime = system.colorOverLifetime;
             colorOverLifetime.enabled = true;
             Gradient fadeGradient = new Gradient();
-            fadeGradient.SetKeys(
-                new[] { new GradientColorKey(Color.white, 0f), new GradientColorKey(Color.white, 1f) },
-                new[] { new GradientAlphaKey(0f, 0f), new GradientAlphaKey(1f, 0.15f), new GradientAlphaKey(0f, 1f) });
+            // Property setters instead of SetKeys(): Unity 6 added Span
+            // overloads to SetKeys that a net472 build can't resolve.
+            fadeGradient.colorKeys =
+                new[] { new GradientColorKey(Color.white, 0f), new GradientColorKey(Color.white, 1f) };
+            fadeGradient.alphaKeys =
+                new[] { new GradientAlphaKey(0f, 0f), new GradientAlphaKey(1f, 0.15f), new GradientAlphaKey(0f, 1f) };
             colorOverLifetime.color = fadeGradient;
 
             ParticleSystemRenderer renderer = effectObject.GetComponent<ParticleSystemRenderer>();

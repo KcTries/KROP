@@ -11,16 +11,14 @@ A [BepInEx](https://github.com/BepInEx/BepInEx) plugin for [Nuclear Option](http
 - **Contrails** — aircraft and missile motors leave persistent contrails at high altitude, bent by the mission's wind.
 - **Varied fuel explosions** — a chance for a more energetic secondary explosion when an aircraft fuel tank detonates.
 - **Periodic Countermeasure Release (PCR)** — toggle continuous automatic flare/chaff dispensing instead of holding the button down.
-- **Advanced SPAAG Ammo** — AeroSentry's point-defense cannon sprays a narrow cone of kinetic fragments on a proximity detonation instead of a vanilla blast-radius explosion. (Off by default, along with Use Actual Flare Values -- both change shared game state, so they sit in the advanced "Non-Multiplayer Compatible" section.)
 - **Lifeboats** spawn when ships sink, with configurable lifetime and capacity.
-- **AI "Parked" state overhaul** — navigation lights off, crew hidden, and airbrakes no longer deploy on a stationary AI aircraft.
 - Various smaller fixes and tuning passes on top of all of the above.
 
 ## Install
 
 1. Install [BepInEx](https://github.com/BepInEx/BepInEx) for Nuclear Option if you haven't already.
 2. Download the latest release from the [Releases](../../releases) page.
-3. Drop `KROP-1.1.2.dll` into `Nuclear Option/BepInEx/plugins/`.
+3. Drop `KROP-1.2.0.dll` into `Nuclear Option/BepInEx/plugins/`.
 
 ## Configuring
 

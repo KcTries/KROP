@@ -3,35 +3,25 @@ using UnityEngine;
 
 namespace QOL_Realisim_Fixes.Patches
 {
-    // DuctedFan.Animate() mixes fan-blur mesh/material LOD swapping with
-    // fanSource.pitch/.volume -- unlike the turbine engines above, there's
-    // no clean way to isolate just the audio without also reimplementing
-    // the visual LOD logic. A Postfix instead lets the original run
-    // completely unchanged (visuals AND audio), then captures whatever it
-    // just set on fanSource, feeds that into the delayed clone, and mutes
-    // the real source so it's never actually the audible one. Animate() is
-    // only called from Update() while aircraft.displayDetail > 1f, so the
-    // real source only ever needs re-muting on frames it was actually
-    // touched in the first place.
-    [HarmonyPatch(typeof(DuctedFan), "Animate")]
+    // DuctedFan only calls its private Animate() (which sets fanSource's
+    // pitch/volume) from Update() while the aircraft is within ~1 km; past
+    // that vanilla just leaves the source at its last volume. Wrapping
+    // Update() rather than Animate() keeps fanSource sampled every frame
+    // either way, so the delayed clone follows the aircraft instead of
+    // freezing at the last spot Animate() ran. fanSource swaps to an
+    // interior clip in cockpit view, so it's left to vanilla for the local
+    // aircraft then.
+    [HarmonyPatch(typeof(DuctedFan), "Update")]
     internal static class DuctedFanAnimatePatch
     {
-        private static void Postfix(DuctedFan __instance, Aircraft ___aircraft, AudioSource ___fanSource)
+        private static void Prefix(AudioSource ___fanSource)
         {
-            if (___fanSource == null)
-            {
-                return;
-            }
-            if (!EngineAudioConfig.DelayEnabled.Value)
-            {
-                SoundPropagation.ApplyCockpitOnlyLowpass(___fanSource);
-                return;
-            }
+            EngineLoopCapture.Restore(___fanSource);
+        }
 
-            SoundPropagation.RecordEngineSample(
-                __instance, ___fanSource, ___fanSource.pitch, ___fanSource.volume,
-                __instance.transform.position, ___fanSource.dopplerLevel, ___aircraft);
-            ___fanSource.volume = 0f;
+        private static void Postfix(AudioSource ___fanSource)
+        {
+            EngineLoopCapture.Capture(___fanSource, vanillaInterior: true);
         }
     }
 }

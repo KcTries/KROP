@@ -42,7 +42,7 @@ namespace QOL_Realisim_Fixes
             return 1f;
         }
 
-        // hardpointSets[i].weaponMount reflects the actual spawned,
+        // hardpointSets[i].mount reflects the actual spawned,
         // networked loadout (populated from Aircraft's synced Loadout via
         // WeaponManager.SpawnWeapons), not a menu-only selection -- correct
         // for remote/AI aircraft too, though only ever queried here for
@@ -62,7 +62,14 @@ namespace QOL_Realisim_Fixes
             HardpointSet[] hardpointSets = aircraft.weaponManager.hardpointSets;
             for (int i = 0; i < hardpointSets.Length; i++)
             {
-                WeaponMount mount = hardpointSets[i]?.weaponMount;
+                // 0.35 moved the fitted mount into a Loadout.Mount value
+                // (hardpointSet.mount), with an explicit Empty mount type.
+                HardpointSet set = hardpointSets[i];
+                if (set == null || set.mount.MountType == NuclearOption.SavedMission.MountType.Empty)
+                {
+                    continue;
+                }
+                WeaponMount mount = set.mount.WeaponMount;
                 if (mount != null && IbisDoorGunKeys.Contains(mount.jsonKey))
                 {
                     return true;

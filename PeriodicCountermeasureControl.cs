@@ -5,49 +5,36 @@ using UnityEngine;
 
 namespace QOL_Realisim_Fixes
 {
-    // "Periodic Countermeasure Release" (PCR): toggle continuous, automatic
-    // dispensing at a configurable interval, instead of needing to
-    // physically hold the button down. Vanilla already auto-repeats while
-    // the button is held (Aircraft.FixedUpdate ->
-    // CountermeasureManager.DeployCountermeasure, called every physics tick
-    // for as long as countermeasureTrigger is true), throttled only by
-    // whichever ejector's own hardcoded ejectionInterval -- PCR adds a
-    // second, independently timed release loop on top of that, driven by
-    // our own timer instead of button state, so it keeps firing after the
-    // button is released.
+    // "Periodic Countermeasure Release" (PCR): toggle automatic dispensing at
+    // a configurable interval, instead of needing to physically hold the
+    // button down.
     //
-    // PCR locks onto whichever countermeasure was active *at the moment it
-    // was toggled on* (_pcrTarget) and keeps firing that one specifically,
-    // regardless of what the player selects afterward -- switching to ECM
-    // (or anything else) while PCR is running flares should let ECM behave
-    // completely normally, not redirect PCR onto it. This means PCR fires
-    // _pcrTarget.Fire() directly rather than going through
-    // CountermeasureManager.DeployCountermeasure (which always targets
-    // whatever's currently *selected*, not a fixed item).
+    // Purely an INPUT automation -- PCR "presses" the vanilla Countermeasures
+    // button for you (see PcrCountermeasureInputPatch, which ORs PCR's
+    // virtual press into the one place PilotPlayerState reads that button).
+    // Everything downstream is the game's own path: Aircraft.Countermeasures()
+    // is networked (the server owns the trigger and fires the real,
+    // missile-decoying flares), and each ejector's own ejectionInterval, ammo
+    // count and rearm requests all apply exactly as for a held button. (An
+    // earlier version called the ejector's Fire() directly -- in multiplayer
+    // that only spawned flares on the local client, which the server never
+    // knew about.)
     //
-    // Toggle used to be a double-tap on the vanilla Countermeasures button,
-    // but that made it trivial to trigger by accident while rapidly
-    // mashing Countermeasures to dump flares in a hurry. It's now two
-    // native Controls-menu actions in the existing "Flight" category (see
-    // PcrToggleActionPatch for how they're registered safely -- a separate
-    // category of our own corrupted the Controls menu alongside BOTE's,
-    // which re-registers its category without a re-entry guard):
+    // Each period, the button is held just long enough for the configured
+    // number of releases at that ejector's own interval. Because vanilla's
+    // trigger always fires whatever is *selected*, PCR is locked to the
+    // countermeasure that was selected when it was turned on, and pauses
+    // while something else (e.g. the jammer) is selected -- resuming when the
+    // player switches back. While PCR is running on the selected item, a
+    // manual press of that same item is ignored (PCR owns it), and holding
+    // the PCR Modifier always suppresses the manual press, since that press
+    // is half of the toggle combo.
     //
-    //  - Toggle key ("Toggle PCR"): a direct single-key toggle.
-    //  - Modifier key ("PCR Modifier"): held alongside the vanilla
-    //    Countermeasures button/key to toggle PCR as a combo -- works for
-    //    a controller button too, since it's a real Rewired action like
-    //    any other. While it's held, the vanilla manual-fire path is also
-    //    suppressed (see DeployCountermeasureLockoutPatch) so the same
-    //    press used for the toggle combo never ALSO fires a real
-    //    countermeasure release.
-    // Both ship unbound -- the player assigns them in the native Controls
-    // menu under Flight.
+    // Toggles: two native Controls-menu actions in the "Flight" category (see
+    // PcrToggleActionPatch) -- "Toggle PCR" (single key) and "PCR Modifier"
+    // (held with the vanilla Countermeasures button). Both ship unbound.
     //
-    // Won't turn on while the Radar Jammer is the selected countermeasure
-    // -- PCR is for automatic flare dispensing, not ECM, so a toggle
-    // attempt in that state is simply rejected rather than locking onto
-    // the jammer.
+    // Won't turn on while the Radar Jammer is selected -- PCR is for flares.
     internal static class PeriodicCountermeasureControl
     {
         private const float MinPeriodSeconds = 0.05f;
@@ -56,64 +43,46 @@ namespace QOL_Realisim_Fixes
         private static ConfigEntry<int> _releasesPerInterval;
         private static bool _driverEnsured;
 
-        private static bool _wasTriggerHeld;
-
         private static Aircraft _pcrAircraft;
+        private static byte _pcrStationIndex;
         private static Countermeasure _pcrTarget;
-        private static float _nextFireTime;
+        private static float _nextPulseTime;
+        private static float _pulseEndTime;
 
-        // FlareEjector/ChaffEjector.Fire() internally gates on their own
-        // lastEjectionTime/ejectionInterval fields -- calling Fire()
-        // repeatedly within the same instant would just no-op after the
-        // first call otherwise. Forcing this field open before each release
-        // in a burst is what makes "releases per interval" fire all at once
-        // instead of spaced out at the ejector's own natural cadence.
-        private static readonly AccessTools.FieldRef<FlareEjector, float> FlareLastEjectionTimeRef =
-            AccessTools.FieldRefAccess<FlareEjector, float>("lastEjectionTime");
-        private static readonly AccessTools.FieldRef<ChaffEjector, float> ChaffLastEjectionTimeRef =
-            AccessTools.FieldRefAccess<ChaffEjector, float>("lastEjectionTime");
+        private static readonly AccessTools.FieldRef<FlareEjector, float> FlareEjectionIntervalRef =
+            AccessTools.FieldRefAccess<FlareEjector, float>("ejectionInterval");
+        private static readonly AccessTools.FieldRef<ChaffEjector, float> ChaffEjectionIntervalRef =
+            AccessTools.FieldRefAccess<ChaffEjector, float>("ejectionInterval");
 
-        // True only while the player's current HUD selection is the same
-        // item PCR is dispensing -- used both to lock out a redundant
-        // manual press on that same item (DeployCountermeasureLockoutPatch)
-        // and to decide whether the HUD should read "PCR" (only while it's
-        // actually what's being displayed/controlled). False while some
-        // other countermeasure (ECM, etc.) is selected, since that should
-        // behave completely normally regardless of what PCR is quietly
-        // doing in the background.
+        // True while PCR is on for this aircraft AND its locked item is the
+        // current selection -- drives the HUD "PCR" label and the manual-press
+        // lockout. False while something else is selected (PCR is paused
+        // then, and that item should show/behave normally).
         internal static bool ShouldOverrideActiveSelection(Aircraft aircraft)
         {
             return aircraft != null && _pcrAircraft == aircraft
-                && _pcrTarget != null && _pcrTarget == aircraft.countermeasureManager.GetActiveCountermeasure();
+                && aircraft.countermeasureManager != null
+                && aircraft.countermeasureManager.activeIndex == _pcrStationIndex;
         }
 
-        // Used by DeployCountermeasureLockoutPatch to suppress a real
-        // countermeasure release while the PCR Modifier is held -- that
-        // combo is always meant as the PCR toggle chord, never a genuine
-        // manual fire, regardless of whether this particular press
-        // actually lines up with a Countermeasures rising edge.
         internal static bool IsModifierHeld()
         {
             Player playerInput = GameManager.playerInput;
             return playerInput != null && playerInput.GetButton(Patches.PcrToggleActionPatch.ModifierActionName);
         }
 
-        // pluginGameObject is the BepInEx plugin's own GameObject (Plugin's
-        // `gameObject`, passed in from Awake()) -- a GameObject created
-        // fresh and DontDestroyOnLoad'd by our own code here does NOT
-        // reliably survive this game's very early bootstrap scene
-        // transition (confirmed previously with a HUD Canvas: OnEnable
-        // fired, but the object was destroyed ~2.6s later with zero
-        // Update() calls in between), so the driver needs to live on a
-        // GameObject BepInEx itself already guarantees persists -- exactly
-        // what left this whole feature silently inert: not one [PcrDiag]
-        // tick logged all session despite flares clearly firing, meaning
-        // Tick() never ran even once. SoundPropagation's own driver avoids
-        // this because it's only ever created lazily well after a real
-        // gameplay event (first shot fired, etc.), by which point the
-        // scene has already stabilized -- PCR needs to be watching for a
-        // double-tap from the start, so it can't defer the same way and
-        // needs the Plugin's own GameObject instead.
+        // Called in place of PilotPlayerState's own
+        // player.GetButton("Countermeasures") -- see the class header.
+        internal static bool FilterCountermeasureButton(Aircraft aircraft, bool manuallyHeld)
+        {
+            bool ownsSelection = ShouldOverrideActiveSelection(aircraft);
+            if (ownsSelection || IsModifierHeld())
+            {
+                manuallyHeld = false;
+            }
+            return manuallyHeld || (ownsSelection && Time.timeSinceLevelLoad < _pulseEndTime);
+        }
+
         internal static void Initialize(ConfigFile config, GameObject pluginGameObject)
         {
             _periodSeconds = config.Bind(
@@ -123,7 +92,6 @@ namespace QOL_Realisim_Fixes
                 new ConfigDescription(
                     "Time between flare release when PCR is enabled.",
                     new AcceptableValueRange<float>(0.5f, 3.0f)));
-
             _releasesPerInterval = config.Bind(
                 "Countermeasures",
                 "Flare Releases Per Period",
@@ -133,9 +101,11 @@ namespace QOL_Realisim_Fixes
                     new AcceptableValueRange<int>(1, 5)));
 
             EnsureDriver(pluginGameObject);
-            SoundPropagation.Log.LogInfo("[PcrDiag] PeriodicCountermeasureControl initialized, driver ensured.");
         }
 
+        // pluginGameObject is the BepInEx plugin's own GameObject -- a
+        // separately created, DontDestroyOnLoad'd one does not reliably
+        // survive this game's early bootstrap.
         private static void EnsureDriver(GameObject pluginGameObject)
         {
             if (_driverEnsured)
@@ -146,14 +116,11 @@ namespace QOL_Realisim_Fixes
             pluginGameObject.AddComponent<PeriodicCountermeasureDriver>();
         }
 
-        // Called on mission/scene teardown (see LevelInfoCleanupPatch) so
-        // PCR doesn't stay "on" for a stale Aircraft reference into the
-        // mission that just ended.
+        // Called on mission/scene teardown so nothing holds references into
+        // the mission that just ended.
         internal static void ClearAll()
         {
-            _pcrAircraft = null;
-            _pcrTarget = null;
-            _wasTriggerHeld = false;
+            TurnOff();
         }
 
         internal static void Tick()
@@ -163,80 +130,70 @@ namespace QOL_Realisim_Fixes
                 return;
             }
 
-            bool held = localAircraft.countermeasureTrigger;
-            bool countermeasureRisingEdge = held && !_wasTriggerHeld;
-            _wasTriggerHeld = held;
-
             Player playerInput = GameManager.playerInput;
-
             bool nativeActionPressed = playerInput != null && playerInput.GetButtonDown(Patches.PcrToggleActionPatch.ActionName);
-            bool modifierHeld = IsModifierHeld();
-
-            if (nativeActionPressed || (modifierHeld && countermeasureRisingEdge))
+            bool comboPressed = playerInput != null && IsModifierHeld() && playerInput.GetButtonDown("Countermeasures");
+            if (nativeActionPressed || comboPressed)
             {
                 if (VerboseLoggingConfig.Enabled.Value)
                 {
                     SoundPropagation.Log.LogInfo(
                         $"[PcrDiag] Toggle triggered at t={Time.timeSinceLevelLoad:F2} (nativeAction={nativeActionPressed}, "
-                        + $"modifierCombo={modifierHeld && countermeasureRisingEdge})");
+                        + $"modifierCombo={comboPressed})");
                 }
                 TogglePcr(localAircraft);
             }
 
             if (_pcrAircraft != null && _pcrAircraft != localAircraft)
             {
-                // Player switched or respawned into a different aircraft --
-                // PCR doesn't carry over to it.
-                _pcrAircraft = null;
-                _pcrTarget = null;
+                TurnOff();
             }
-
-            if (_pcrAircraft == null || _pcrTarget == null)
+            if (_pcrAircraft == null)
             {
                 return;
             }
-
-            if (_pcrTarget.ammo <= 0)
+            if (_pcrTarget == null || _pcrTarget.ammo <= 0)
             {
-                _pcrAircraft = null;
-                _pcrTarget = null;
+                TurnOff();
                 return;
             }
 
-            if (Time.timeSinceLevelLoad >= _nextFireTime)
+            // Paused while another item is selected; the schedule just
+            // carries on so it resumes on its normal beat.
+            if (Time.timeSinceLevelLoad >= _nextPulseTime)
             {
-                int releases = Mathf.Clamp(_releasesPerInterval.Value, 1, 5);
-                for (int i = 0; i < releases && _pcrTarget.ammo > 0; i++)
+                float period = Mathf.Max(MinPeriodSeconds, _periodSeconds.Value);
+                if (ShouldOverrideActiveSelection(localAircraft))
                 {
-                    ForceEjectorReady(_pcrTarget);
-                    _pcrTarget.Fire();
-                    if (!_pcrTarget.chargeable)
-                    {
-                        _pcrAircraft.RequestRearm();
-                    }
+                    _pulseEndTime = Time.timeSinceLevelLoad + ComputeHoldSeconds(period);
                 }
-                // _pcrTarget.Fire() unconditionally refreshes the HUD to
-                // show itself (see FlareEjector.Fire()/UpdateHUD()) even
-                // when it isn't the player's current selection -- reassert
-                // whatever's actually selected right after, in the same
-                // tick, so the player never sees it flash to the wrong
-                // countermeasure's name/ammo while something else (ECM,
-                // etc.) is what they're actually looking at.
-                _pcrAircraft.countermeasureManager.UpdateHUD();
-                _nextFireTime = Time.timeSinceLevelLoad + Mathf.Max(MinPeriodSeconds, _periodSeconds.Value);
+                _nextPulseTime = Time.timeSinceLevelLoad + period;
             }
         }
 
-        private static void ForceEjectorReady(Countermeasure countermeasure)
+        // Long enough for N releases at the ejector's own interval (the first
+        // goes out on the first physics tick of the hold), plus a couple of
+        // physics ticks of margin so a client's press/release -- which reach
+        // the server as two ordered messages -- still spans the last one.
+        // Capped below the period so consecutive pulses never merge.
+        private static float ComputeHoldSeconds(float period)
+        {
+            int releases = Mathf.Clamp(_releasesPerInterval.Value, 1, 5);
+            float hold = (releases - 1) * GetEjectionInterval(_pcrTarget) + 2.5f * Time.fixedDeltaTime;
+            return Mathf.Min(hold, period * 0.9f);
+        }
+
+        private static float GetEjectionInterval(Countermeasure countermeasure)
         {
             if (countermeasure is FlareEjector flareEjector)
             {
-                FlareLastEjectionTimeRef(flareEjector) = float.NegativeInfinity;
+                return FlareEjectionIntervalRef(flareEjector);
             }
-            else if (countermeasure is ChaffEjector chaffEjector)
+            if (countermeasure is ChaffEjector chaffEjector)
             {
-                ChaffLastEjectionTimeRef(chaffEjector) = float.NegativeInfinity;
+                return ChaffEjectionIntervalRef(chaffEjector);
             }
+            return 0f;
         }
 
         private static void TogglePcr(Aircraft aircraft)
@@ -248,32 +205,41 @@ namespace QOL_Realisim_Fixes
                 {
                     SoundPropagation.Log.LogInfo($"[PcrDiag] PCR turned OFF for '{aircraft.name}' at t={Time.timeSinceLevelLoad:F2}");
                 }
-                _pcrAircraft = null;
-                _pcrTarget = null;
+                TurnOff();
+                aircraft.countermeasureManager.UpdateHUD();
+                return;
             }
-            else
-            {
-                Countermeasure target = aircraft.countermeasureManager.GetActiveCountermeasure();
-                if (target is RadarJammer)
-                {
-                    if (verbose)
-                    {
-                        SoundPropagation.Log.LogInfo(
-                            $"[PcrDiag] PCR toggle-on rejected for '{aircraft.name}' -- Radar Jammer is selected.");
-                    }
-                    return;
-                }
 
+            CountermeasureManager manager = aircraft.countermeasureManager;
+            Countermeasure target = manager != null ? manager.GetActiveCountermeasure() : null;
+            if (target == null || !manager.activeIndex.HasValue || target is RadarJammer)
+            {
                 if (verbose)
                 {
                     SoundPropagation.Log.LogInfo(
-                        $"[PcrDiag] PCR turned ON for '{aircraft.name}' at t={Time.timeSinceLevelLoad:F2}, "
-                        + $"locked to '{(target != null ? target.displayName : "none")}'");
+                        $"[PcrDiag] PCR toggle-on rejected for '{aircraft.name}' -- no dispensable countermeasure selected.");
                 }
-                _pcrAircraft = aircraft;
-                _pcrTarget = target;
-                _nextFireTime = Time.timeSinceLevelLoad;
+                return;
             }
+            if (verbose)
+            {
+                SoundPropagation.Log.LogInfo(
+                    $"[PcrDiag] PCR turned ON for '{aircraft.name}' at t={Time.timeSinceLevelLoad:F2}, "
+                    + $"locked to '{target.displayName}' (station {manager.activeIndex.Value})");
+            }
+            _pcrAircraft = aircraft;
+            _pcrStationIndex = manager.activeIndex.Value;
+            _pcrTarget = target;
+            _nextPulseTime = Time.timeSinceLevelLoad;
+            _pulseEndTime = 0f;
+            manager.UpdateHUD();
+        }
+
+        private static void TurnOff()
+        {
+            _pcrAircraft = null;
+            _pcrTarget = null;
+            _pulseEndTime = 0f;
         }
     }
 

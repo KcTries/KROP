@@ -3,8 +3,9 @@ using UnityEngine;
 
 namespace QOL_Realisim_Fixes.Patches
 {
-    // BayDoor's own Update() re-triggers doorAudioSource.Play() directly
-    // (on a clip-change check) whenever it's actively opening or closing,
+    // BayDoor's own FixedUpdate() (Update() before 0.35) re-triggers
+    // doorAudioSource.Play() directly (on a clip-change check) whenever
+    // it's actively opening or closing,
     // and disables itself once fully closed -- same "continuous while
     // active, cheap when idle" shape as tire noise/airbrake, so this gets
     // the same lightweight direct-on-real-source filter, no clone or
@@ -12,8 +13,22 @@ namespace QOL_Realisim_Fixes.Patches
     // actually enabled. At the reduced Internal Mechanical Sound
     // Multiplier strength -- a bay door hinge is a moving mechanism on the
     // aircraft itself, not outside air rushing past a sealed hull.
-    [HarmonyPatch(typeof(BayDoor), "Update")]
+    [HarmonyPatch(typeof(BayDoor), "FixedUpdate")]
     internal static class BayDoorCockpitFilterPatch
+    {
+        private static void Postfix(AudioSource ___doorAudioSource)
+        {
+            SoundPropagation.ApplyCockpitOnlyLowpass(
+                ___doorAudioSource, muffleMultiplier: CockpitLowpassConfig.InternalMechanicalMuffleMultiplier);
+        }
+    }
+
+    // CargoRamp overrides FixedUpdate() with its own opening/open/closing
+    // state machine and never calls the base, so the BayDoor patch above
+    // doesn't reach ramp sounds -- same filter, applied to the ramp's own
+    // override.
+    [HarmonyPatch(typeof(CargoRamp), "FixedUpdate")]
+    internal static class CargoRampCockpitFilterPatch
     {
         private static void Postfix(AudioSource ___doorAudioSource)
         {

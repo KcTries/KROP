@@ -75,7 +75,7 @@ namespace QOL_Realisim_Fixes
 
             int sampleCount = samples.Length / channels;
             AudioClip clip = AudioClip.Create(clipName, sampleCount, channels, sampleRate, false);
-            clip.SetData(samples, 0);
+            UnityCompat.SetData(clip, samples, 0);
             return clip;
         }
 

@@ -11,45 +11,39 @@ namespace QOL_Realisim_Fixes.Patches
     // patched manually from Plugin.Awake() instead of the normal
     // [HarmonyPatch(Type, string)] attribute.
     //
-    // Afterburner.Run() mixes flame/nozzle-glow visuals with its own
-    // source.volume/.dopplerLevel, AND has an early-return path (when
-    // afterburnerAmount is near zero) that sets source.volume = 0f directly
-    // without ever reaching the separate Audio() method that handles the
-    // "actually running" case -- patching Audio() alone would miss that
-    // silent case entirely, leaving a stale nonzero volume in the clone's
-    // recorded history forever. A Postfix on the whole of Run() sidesteps
-    // that: let the original run completely (both paths), then read
-    // whatever it just left on source.volume/.dopplerLevel either way,
-    // record that, and mute the real source.
+    // Since 0.35 each afterburner has two loops: `source` (the close-range
+    // roar, swapped to an interior clip in cockpit view) and
+    // `distantSource` (the far-field version, faded in with Lerp beyond
+    // ~1 km). Run() handles both, including the "afterburner off" path that
+    // zeroes and disables them without reaching Audio(), so it's wrapped as
+    // a whole: EngineLoopCapture restores both volumes before it and delays
+    // whatever it set after. (JetNozzle itself no longer has a thrust loop
+    // of its own -- JetNozzle.AudioEffects() now only computes camFacing.)
     internal static class JetNozzleAfterburnerPatch
     {
         internal static void ApplyManualPatch(Harmony harmony)
         {
             Type afterburnerType = AccessTools.Inner(typeof(JetNozzle), "Afterburner");
             MethodInfo runMethod = AccessTools.Method(afterburnerType, "Run");
-            harmony.Patch(runMethod, postfix: new HarmonyMethod(typeof(JetNozzleAfterburnerPatch), nameof(Postfix)));
+            harmony.Patch(
+                runMethod,
+                prefix: new HarmonyMethod(typeof(JetNozzleAfterburnerPatch), nameof(Prefix)),
+                postfix: new HarmonyMethod(typeof(JetNozzleAfterburnerPatch), nameof(Postfix)));
         }
 
-        private static void Postfix(object __instance, AudioSource ___source)
+        private static void Prefix(AudioSource ___source, AudioSource ___distantSource)
         {
-            if (___source == null)
-            {
-                return;
-            }
-            if (!EngineAudioConfig.DelayEnabled.Value)
-            {
-                // Cockpit-only filtering for this source is handled from
-                // JetNozzleAudioEffectsPatch instead (which runs first,
-                // guaranteed, every time this can) -- an Afterburner has no
-                // back-reference to its owning JetNozzle's thrustAudio, so
-                // it can't declare that as an accepted sibling from here,
-                // and thrustAudio commonly shares this same GameObject.
-                return;
-            }
+            EngineLoopCapture.Restore(___source);
+            EngineLoopCapture.Restore(___distantSource);
+        }
 
-            SoundPropagation.RecordEngineSample(
-                ___source, ___source, ___source.pitch, ___source.volume, ___source.transform.position, ___source.dopplerLevel);
-            ___source.volume = 0f;
+        private static void Postfix(object __instance, AudioSource ___source, AudioSource ___distantSource)
+        {
+            AudioSource[] siblings = EngineAudioConfig.DelayEnabled.Value
+                ? null
+                : EngineLoopCapture.Siblings(__instance, ___source, ___distantSource);
+            EngineLoopCapture.Capture(___source, vanillaInterior: true, siblings);
+            EngineLoopCapture.Capture(___distantSource, vanillaInterior: false, siblings);
         }
     }
 }

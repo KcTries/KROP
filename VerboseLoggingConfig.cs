@@ -4,7 +4,7 @@ namespace QOL_Realisim_Fixes
 {
     // This mod accumulated a lot of `[XyzDiag]` logging over many past
     // investigations (gun loop transitions, engine clone lifecycle, bullet
-    // cracks, CRAM fragmentation, sonic booms, camera-teleport detection,
+    // cracks, sonic booms, camera-teleport detection,
     // etc.) that was never gated off once its investigation concluded --
     // most of it fires on real, recurring gameplay events rather than once
     // at startup, so in a busy session (heavy automatic gunfire capped at

@@ -13,13 +13,20 @@ namespace QOL_Realisim_Fixes.Patches
     // obscured the screen.
     //
     // Toggle() is `public static`, operating on the NightVision.i
-    // singleton's PRIVATE nightVisSelected field -- Harmony's ___fieldName
-    // parameter injection only works for instance-method patches (where
-    // `this` is implicit), so a static method like this one needs
-    // Traverse to read that private field directly instead.
+    // singleton -- Harmony's ___fieldName parameter injection only works
+    // for instance-method patches (where `this` is implicit), so a static
+    // method like this one reads the singleton's private field directly.
+    // Since 0.35 there's no separate "selected" flag any more: NVG is on
+    // exactly when its post-processing Volume is enabled. (A FieldRef, not
+    // Traverse -- Traverse silently returns false for a missing field,
+    // which is how the 0.35 rename went unnoticed; a FieldRef fails loudly
+    // at load instead.)
     [HarmonyPatch(typeof(NightVision), "Toggle")]
     internal static class NightVisionToggleInterceptPatch
     {
+        private static readonly AccessTools.FieldRef<NightVision, UnityEngine.Rendering.Volume> PostProcessingRef =
+            AccessTools.FieldRefAccess<NightVision, UnityEngine.Rendering.Volume>("postProcessing");
+
         // True only while THIS class is re-invoking Toggle() itself (from
         // the animation's flip-point callback) -- lets that specific call
         // through instead of being intercepted again.
@@ -38,8 +45,9 @@ namespace QOL_Realisim_Fixes.Patches
                 return false;
             }
 
-            bool currentlySelected = Traverse.Create(NightVision.i).Field("nightVisSelected").GetValue<bool>();
-            bool entering = !currentlySelected;
+            UnityEngine.Rendering.Volume postProcessing = PostProcessingRef(NightVision.i);
+            bool currentlyOn = postProcessing != null && postProcessing.enabled;
+            bool entering = !currentlyOn;
             NightVisionTransitionOverlay.BeginTransition(entering, PerformRealToggle);
             return false;
         }

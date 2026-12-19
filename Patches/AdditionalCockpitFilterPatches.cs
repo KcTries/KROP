@@ -137,9 +137,9 @@ namespace QOL_Realisim_Fixes.Patches
     [HarmonyPatch(typeof(RandomSound), "Start")]
     internal static class AmbientSoundCockpitFilterPatch
     {
-        private static void Postfix(RandomSound __instance)
+        private static void Postfix(AudioSource ___source)
         {
-            SoundPropagation.KeepCockpitFiltered(__instance.source);
+            SoundPropagation.KeepCockpitFiltered(___source);
         }
     }
 

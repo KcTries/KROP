@@ -39,6 +39,13 @@ namespace QOL_Realisim_Fixes
             // re-sampling.
             public float ExtraDelaySeconds;
 
+            // True when the caller schedules this at the moment the sound
+            // ALREADY reaches the listener (the sonic boom: vanilla only
+            // triggers it as the camera crosses the Mach cone, which is the
+            // shock front physically arriving) -- the distance is still
+            // used for rolloff/absorption, just not for a delay.
+            public bool AlreadyArrived;
+
             // 0 = play the clip out in full (original behavior). Above
             // zero, playback is cut short this many seconds after it
             // actually starts -- currently only the bullet crack uses this,
@@ -1129,7 +1136,8 @@ namespace QOL_Realisim_Fixes
             AudioSource template, AudioClip clip, Vector3 worldPosition,
             float extraDelaySeconds = 0f, float clipDurationSeconds = 0f, float highpassCutoffHz = 0f,
             float? ownHitDistanceToCockpitMeters = null, float cockpitMuffleMultiplier = 1f,
-            float? minDistanceOverride = null, float? maxDistanceOverride = null)
+            float? minDistanceOverride = null, float? maxDistanceOverride = null,
+            bool alreadyArrived = false)
         {
             if (clip == null || IsBeyondTrackingRange(worldPosition))
             {
@@ -1185,6 +1193,7 @@ namespace QOL_Realisim_Fixes
                 TempObject = tempObject,
                 SpawnTime = Time.timeSinceLevelLoad,
                 ExtraDelaySeconds = extraDelaySeconds,
+                AlreadyArrived = alreadyArrived,
                 ClipDurationSeconds = clipDurationSeconds,
                 RequestedHighpassCutoffHz = highpassCutoffHz,
                 OwnHitDistanceToCockpitMeters = ownHitDistanceToCockpitMeters,
@@ -1686,15 +1695,24 @@ namespace QOL_Realisim_Fixes
         private static readonly Dictionary<Component, EngineState> _engines = new Dictionary<Component, EngineState>();
         private static readonly List<Component> _enginesToRemove = new List<Component>();
 
-        // For engine types (Turbojet/Turbofan) whose real Animate() only
-        // ever gates a one-time Play() trigger and never stops again
-        // afterward, regardless of later RPM -- this lets their patches
-        // replicate that same "started once, keeps going forever" quirk
-        // faithfully rather than accidentally fixing it.
-        public static bool IsEngineActive(Component engine)
+        // Drops one engine's delayed clone immediately (e.g. the local
+        // aircraft's own engines while vanilla plays its interior sounds --
+        // see EngineLoopCapture).
+        public static void ReleaseEngine(Component engine)
         {
-            return _engines.ContainsKey(engine);
+            if (engine != null && _engines.TryGetValue(engine, out EngineState state))
+            {
+                StopAndDestroyEngine(state);
+                _engines.Remove(engine);
+            }
         }
+
+        // A clone whose source hasn't been sampled for this long, once its
+        // playback has caught up to the last sample, is dropped -- the
+        // method that drives it stopped running (destroyed engine, culled
+        // object), and holding the last sample would leave a sound frozen
+        // in place at the last recorded position.
+        private const float StaleEngineSampleSeconds = 0.5f;
 
         public static void RecordEngineSample(
             Component engine, AudioSource template, float pitch, float volume, Vector3 position, float dopplerLevel,
@@ -1702,7 +1720,10 @@ namespace QOL_Realisim_Fixes
         {
             if (!_engines.TryGetValue(engine, out EngineState state))
             {
-                if (IsBeyondTrackingRange(position))
+                // Nothing to hear -- don't spin up a clone just for TickEngines
+                // to drop it again as silent (it would otherwise churn every
+                // frame for, e.g., a parked vehicle's zero-volume drive sound).
+                if (volume <= 0f || IsBeyondTrackingRange(position))
                 {
                     return;
                 }
@@ -2004,8 +2025,30 @@ namespace QOL_Realisim_Fixes
                     state.LastTargetTime = targetTime;
                     EngineSample sample = SampleHistoryAt(state.History, targetTime);
 
+                    // Playback has caught up to the newest sample and there's
+                    // nothing left to hear: either the source went silent
+                    // (vanilla zeroed or disabled it -- e.g. the near/distant
+                    // source hand-off as an aircraft crosses a distance band),
+                    // or it stopped being sampled at all. Dropped rather than
+                    // left playing; EngineLoopCapture creates a fresh one if
+                    // the source becomes audible again.
+                    if (targetTime >= latest.Time
+                        && (latest.Volume <= 0f || Time.timeSinceLevelLoad - latest.Time > StaleEngineSampleSeconds))
+                    {
+                        StopAndDestroyEngine(state);
+                        _enginesToRemove.Add(engine);
+                        continue;
+                    }
+
+                    // Before the first recorded sample has had time to reach
+                    // the listener, there's nothing to hear yet --
+                    // SampleHistoryAt clamps to the first sample, which
+                    // would otherwise play a newly-audible distant engine
+                    // instantly instead of after its delay.
+                    float sampleVolume = targetTime < state.History[0].Time ? 0f : sample.Volume;
+
                     state.CloneSource.pitch = sample.Pitch;
-                    state.CloneSource.volume = sample.Volume;
+                    state.CloneSource.volume = sampleVolume;
                     // Positions in history are Datum.origin-relative (see
                     // RecordEngineSample) -- convert back to world space
                     // using the CURRENT origin, so a shift that happened
@@ -2682,7 +2725,7 @@ namespace QOL_Realisim_Fixes
                 // the wait, so a one-time snapshot would make the sound
                 // arrive early or late (or, if outrunning it, never) versus
                 // where the listener actually ends up.
-                float requiredDelay = ComputeDelaySeconds(shot.TempObject.transform.position) + shot.ExtraDelaySeconds;
+                float requiredDelay = (shot.AlreadyArrived ? 0f : ComputeDelaySeconds(shot.TempObject.transform.position)) + shot.ExtraDelaySeconds;
                 if (elapsed >= requiredDelay)
                 {
                     // Lazily created here, right as the shot actually starts

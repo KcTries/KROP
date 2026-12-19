@@ -11,15 +11,13 @@ namespace QOL_Realisim_Fixes
     // internal plumbing. Only the display name here, the .csproj
     // AssemblyName, and the deployed plugin folder name changed. Same
     // convention already used for the KaceyTronic-RWR rename.
-    [BepInPlugin("pavehog727.qolrealismfixes", "KROP", "1.1.2")]
+    [BepInPlugin("pavehog727.qolrealismfixes", "KROP", "1.2.0")]
     public class Plugin : BaseUnityPlugin
     {
         private void Awake()
         {
             VerboseLoggingConfig.Initialize(Config);
-            FlareVelocityControl.Initialize(Config);
             EngineAudioConfig.Initialize(Config);
-            FragmentSim.EnsureDriver(gameObject);
             BulletCrackConfig.Initialize(Config);
             DistanceLowpassConfig.Initialize(Config);
             CockpitLowpassConfig.Initialize(Config);
@@ -32,11 +30,6 @@ namespace QOL_Realisim_Fixes
             AirWakeConfig.Initialize(Config);
             ContrailConfig.Initialize(Config);
             FuelExplosionConfig.Initialize(Config);
-            // Bound last so the Non-Multiplayer Compatible section lands at
-            // the very bottom of the ConfigManager window (it orders
-            // sections by first-bind order).
-            FlareCountConfig.Initialize(Config);
-            CramFragmentationConfig.Initialize(Config);
 
             PrepareTypesForPatching();
             Harmony harmony = new Harmony("pavehog727.qolrealismfixes");
@@ -49,7 +42,6 @@ namespace QOL_Realisim_Fixes
             JetNozzleAfterburnerPatch.ApplyManualPatch(harmony);
             MissileMotorPatch.ApplyManualPatch(harmony);
             MissileContrailPatch.ApplyManualPatch(harmony);
-            NavLightsParkedOverridePatch.ApplyManualPatch(harmony);
             MissileAlarmFilterBypassPatch.ApplyManualPatch(harmony);
 
             PeriodicCountermeasureControl.Initialize(Config, gameObject);

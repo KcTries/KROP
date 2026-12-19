@@ -19,7 +19,6 @@ namespace QOL_Realisim_Fixes.Patches
             FuelTankFireballVariantPatch.ResetCache();
             AircraftDoorControl.ClearAll();
             LifeboatSpawnQueue.ClearAll();
-            FragmentSim.ClearAll();
         }
     }
 }

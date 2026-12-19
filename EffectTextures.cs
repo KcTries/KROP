@@ -303,7 +303,7 @@ namespace QOL_Realisim_Fixes
                     stream.Read(data, 0, data.Length);
 
                     Texture2D texture = new Texture2D(2, 2, TextureFormat.RGBA32, false);
-                    if (!ImageConversion.LoadImage(texture, data))
+                    if (!UnityCompat.LoadImage(texture, data))
                     {
                         SoundPropagation.Log.LogError($"[AirWake] Failed to decode embedded texture '{resourceName}'.");
                         return null;

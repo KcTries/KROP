@@ -12,9 +12,11 @@ namespace QOL_Realisim_Fixes.Patches
     // the doors are open at low speed -- from its own Update(), and nothing
     // else in this mod ever filtered it. Same direct-on-real-source path as
     // tire noise/airbrake: it's outside air, so full cockpit-filter
-    // strength. (The nozzle swivel sounds this system also drives share
-    // their GameObjects with the nozzles' own thrust sources, so they're
-    // already muffled through JetNozzleAudioEffectsPatch's shared filter.)
+    // strength. The nozzle swivel motors it also drives (SwivelTransform.
+    // swivelAudio) get the same filter at the reduced Internal Mechanical
+    // strength, like bay doors -- a moving part on the aircraft itself.
+    // (They used to ride along on the old JetNozzle thrust loop's filter,
+    // which no longer exists since 0.35.)
     //
     // IntakeDoor is a private nested class, so the sources are pulled out
     // by reflection once per DuctedThrustSystem and cached.
@@ -24,6 +26,11 @@ namespace QOL_Realisim_Fixes.Patches
         private static readonly FieldInfo IntakeDoorsField = AccessTools.Field(typeof(DuctedThrustSystem), "intakeDoors");
         private static readonly FieldInfo IntakeSoundField =
             AccessTools.Field(AccessTools.Inner(typeof(DuctedThrustSystem), "IntakeDoor"), "intakeSound");
+        private static readonly FieldInfo SwivelTransformsField = AccessTools.Field(typeof(DuctedThrustSystem), "swivelTransforms");
+        private static readonly FieldInfo SwivelAudioField =
+            AccessTools.Field(AccessTools.Inner(typeof(DuctedThrustSystem), "SwivelTransform"), "swivelAudio");
+        private static readonly ConditionalWeakTable<DuctedThrustSystem, AudioSource[]> SwivelSounds =
+            new ConditionalWeakTable<DuctedThrustSystem, AudioSource[]>();
 
         private static readonly ConditionalWeakTable<DuctedThrustSystem, AudioSource[]> IntakeSounds =
             new ConditionalWeakTable<DuctedThrustSystem, AudioSource[]>();
@@ -32,23 +39,34 @@ namespace QOL_Realisim_Fixes.Patches
         {
             if (!IntakeSounds.TryGetValue(__instance, out AudioSource[] sources))
             {
-                sources = CollectIntakeSounds(__instance);
+                sources = CollectSources(__instance, IntakeDoorsField, IntakeSoundField);
                 IntakeSounds.Add(__instance, sources);
             }
             for (int i = 0; i < sources.Length; i++)
             {
                 SoundPropagation.ApplyCockpitOnlyLowpass(sources[i]);
             }
+
+            if (!SwivelSounds.TryGetValue(__instance, out AudioSource[] swivels))
+            {
+                swivels = CollectSources(__instance, SwivelTransformsField, SwivelAudioField);
+                SwivelSounds.Add(__instance, swivels);
+            }
+            for (int i = 0; i < swivels.Length; i++)
+            {
+                SoundPropagation.ApplyCockpitOnlyLowpass(
+                    swivels[i], muffleMultiplier: CockpitLowpassConfig.InternalMechanicalMuffleMultiplier);
+            }
         }
 
-        private static AudioSource[] CollectIntakeSounds(DuctedThrustSystem system)
+        private static AudioSource[] CollectSources(DuctedThrustSystem system, FieldInfo arrayField, FieldInfo sourceField)
         {
             List<AudioSource> sources = new List<AudioSource>();
-            if (IntakeDoorsField?.GetValue(system) is Array doors && IntakeSoundField != null)
+            if (arrayField?.GetValue(system) is Array items && sourceField != null)
             {
-                foreach (object door in doors)
+                foreach (object item in items)
                 {
-                    if (door != null && IntakeSoundField.GetValue(door) is AudioSource source && source != null)
+                    if (item != null && sourceField.GetValue(item) is AudioSource source && source != null)
                     {
                         sources.Add(source);
                     }

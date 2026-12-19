@@ -26,7 +26,8 @@ namespace QOL_Realisim_Fixes
                 "Audio",
                 "1st Person Audio Filter",
                 true,
-                "Muffles sounds when in first person.");
+                "Muffles sounds when in first person. Replaces the game's own (milder) cockpit muffling while on; turning it off hands cockpit muffling back to the game.");
+            Enabled.SettingChanged += (_, __) => Patches.VanillaCockpitFilterPatch.OnSettingChanged();
         }
     }
 }

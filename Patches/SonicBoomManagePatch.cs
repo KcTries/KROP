@@ -60,8 +60,16 @@ namespace QOL_Realisim_Fixes.Patches
         // (SonicBoomAssets) replaced the shared aircraft clip below.
         private const float MissileBoomPitch = 1.25f;
 
+        // Boom source -> the unit it belongs to, so the emission point can be
+        // worked out from the unit's own position and velocity (see
+        // GetEmissionPoint).
+        private static readonly ConditionalWeakTable<AudioSource, Unit> _units =
+            new ConditionalWeakTable<AudioSource, Unit>();
+
         private static void ConstructorPostfix(Unit supersonicUnit, AudioSource ___source)
         {
+            _units.Remove(___source);
+            _units.Add(___source, supersonicUnit);
             if (supersonicUnit is Missile)
             {
                 ___source.pitch = MissileBoomPitch;
@@ -131,9 +139,9 @@ namespace QOL_Realisim_Fixes.Patches
                 _lastBoomTime.Add(source, new BoomTimeBox { Time = now });
             }
 
-            Vector3 position = source.transform.position;
             bool isMissileBoom = source.pitch > 1f;
             CameraStateManager cam = SceneSingleton<CameraStateManager>.i;
+            Vector3 position = GetEmissionPoint(source, cam);
             float distanceToListener = cam != null ? Vector3.Distance(position, cam.transform.position) : 0f;
 
             if (VerboseLoggingConfig.Enabled.Value)
@@ -151,7 +159,7 @@ namespace QOL_Realisim_Fixes.Patches
             if (isMissileBoom)
             {
                 AudioClip missileClip = SonicBoomAssets.GetRandomMissile() ?? clip;
-                SoundPropagation.ScheduleDelayedOneShot(source, missileClip, position);
+                SoundPropagation.ScheduleDelayedOneShot(source, missileClip, position, alreadyArrived: true);
             }
             else if (distanceToListener >= SonicBoomAssets.FarDistanceThresholdMeters)
             {
@@ -164,13 +172,57 @@ namespace QOL_Realisim_Fixes.Patches
                 SoundPropagation.ScheduleDelayedOneShot(
                     source, farClip, position,
                     minDistanceOverride: SonicBoomAssets.FarDistanceThresholdMeters,
-                    maxDistanceOverride: SonicBoomAssets.FarMaxAudibleDistanceMeters);
+                    maxDistanceOverride: SonicBoomAssets.FarMaxAudibleDistanceMeters,
+                    alreadyArrived: true);
             }
             else
             {
                 AudioClip nearClip = SonicBoomAssets.GetRandomNear() ?? clip;
-                SoundPropagation.ScheduleDelayedOneShot(source, nearClip, position);
+                SoundPropagation.ScheduleDelayedOneShot(source, nearClip, position, alreadyArrived: true);
             }
         }
+
+        // Where the boom being heard right now was actually emitted.
+        //
+        // Vanilla triggers the boom the moment the camera crosses into the
+        // unit's Mach cone -- in steady flight that IS the instant the shock
+        // front arrives, so the boom must play immediately (alreadyArrived),
+        // in step with the engine sound KROP delays to that same arrival.
+        // Earlier versions delayed it again by distance / speed of sound,
+        // making it land seconds after the engines became audible.
+        //
+        // Vanilla's own boom position (a + projection of a-camera onto the
+        // flight path) sits AHEAD of the aircraft, roughly twice as far
+        // along-track as it really is, which overstated the distance and
+        // pushed booms into the quieter "far" pool. The shock arriving now
+        // left the flight path at the point whose cone normal (90 - mu from
+        // the flight direction) points at the camera: h * tan(mu) behind the
+        // closest point of approach, where h is the miss distance and
+        // tan(mu) = 1 / sqrt(M^2 - 1). Falls back to vanilla's position if
+        // the unit is gone or no longer supersonic.
+        private static Vector3 GetEmissionPoint(AudioSource source, CameraStateManager cam)
+        {
+            Vector3 fallback = source.transform.position;
+            if (cam == null || !_units.TryGetValue(source, out Unit unit) || unit == null || unit.rb == null)
+            {
+                return fallback;
+            }
+            Vector3 velocity = unit.rb.linearVelocity;
+            float speed = velocity.magnitude;
+            float speedOfSound = LevelInfo.GetSpeedOfSound(unit.GlobalPosition().y);
+            if (speedOfSound <= 0f || speed <= speedOfSound * 1.001f)
+            {
+                return fallback;
+            }
+            Vector3 direction = velocity / speed;
+            Vector3 cameraPosition = cam.transform.position;
+            Vector3 unitPosition = unit.transform.position;
+            Vector3 closestPoint = unitPosition + Vector3.Project(cameraPosition - unitPosition, direction);
+            float missDistance = Vector3.Distance(cameraPosition, closestPoint);
+            float mach = speed / speedOfSound;
+            float tanMu = 1f / Mathf.Sqrt(mach * mach - 1f);
+            return closestPoint - direction * (missDistance * tanMu);
+        }
+
     }
 }

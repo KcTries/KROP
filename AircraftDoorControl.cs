@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using HarmonyLib;
 using QOL_Realisim_Fixes.Patches;
 using Rewired;
@@ -15,14 +16,16 @@ namespace QOL_Realisim_Fixes
     // AircraftDoorActionsPatch), polled from a driver on the plugin's own
     // GameObject, same as PCR.
     //
-    // CANOPIES -- vanilla only ever OPENS them (Aircraft.OpenCanopies(), used
-    // when you eject while landed); nothing closes one. Opening goes through
-    // that same vanilla path. Closing reverses the canopy's own private
-    // openAmount (and re-animates its hinges the way Canopy.Update does), so
-    // the canopy's real state always matches what's on screen -- which is
-    // what makes a later vanilla open (eject on the ground) pick up from the
-    // current angle instead of snapping. Only works while the aircraft is
-    // effectively stopped.
+    // CANOPIES -- driven through the canopy's own OpenHinges()/CloseHinges()
+    // (0.35 added the close half for its cockpit spawn sequence: canopy open,
+    // then closing 1.5s later). Each clears the opposite in-progress flag
+    // first, since Canopy.Update gives "opening" priority over "closing" and
+    // a stale flag would otherwise resume later (e.g. animate a canopy shut
+    // mid-jettison). Every toggle also runs vanilla's own canopy audio
+    // reaction (Aircraft.UpdateCockpitSounds): opening switches the engines to
+    // their exterior sounds right away, closing switches back to the interior
+    // ones once fully shut -- the same thing vanilla does after its spawn
+    // close. Opening only works while the aircraft is effectively stopped.
     //
     // CARGO RAMPS -- driven through the game's own CargoRamp.OpenDoor(),
     // asked to stay open for an effectively unlimited time; closing zeroes
@@ -65,16 +68,18 @@ namespace QOL_Realisim_Fixes
         // ref rather than a reflection FieldInfo.GetValue.
         private static readonly AccessTools.FieldRef<Aircraft, Canopy[]> CanopiesRef =
             AccessTools.FieldRefAccess<Aircraft, Canopy[]>("canopies");
-        private static readonly FieldInfo CanopyHingesField = AccessTools.Field(typeof(Canopy), "canopyHinges");
-        private static readonly MethodInfo HingeAnimateMethod =
-            AccessTools.Method(AccessTools.Inner(typeof(Canopy), "CanopyHinge"), "Animate");
+        // private async UniTask UpdateCockpitSounds(CancellationToken, float
+        // targetOpening) -- invoked by reflection (its UniTask return type
+        // lives in an assembly this project doesn't reference).
+        private static readonly MethodInfo UpdateCockpitSoundsMethod =
+            AccessTools.Method(typeof(Aircraft), "UpdateCockpitSounds", new[] { typeof(CancellationToken), typeof(float) });
 
         private static readonly AccessTools.FieldRef<Canopy, float> OpenAmountRef =
             AccessTools.FieldRefAccess<Canopy, float>("openAmount");
-        private static readonly AccessTools.FieldRef<Canopy, float> OpenSpeedRef =
-            AccessTools.FieldRefAccess<Canopy, float>("openSpeed");
         private static readonly AccessTools.FieldRef<Canopy, bool> OpeningRef =
             AccessTools.FieldRefAccess<Canopy, bool>("opening");
+        private static readonly AccessTools.FieldRef<Canopy, bool> ClosingRef =
+            AccessTools.FieldRefAccess<Canopy, bool>("closing");
         private static readonly AccessTools.FieldRef<Canopy, bool> FiringRef =
             AccessTools.FieldRefAccess<Canopy, bool>("firing");
         private static readonly AccessTools.FieldRef<Canopy, Vector3> EjectionForceRef =
@@ -82,7 +87,12 @@ namespace QOL_Realisim_Fixes
         private static readonly AccessTools.FieldRef<BayDoor, float> RampOpenTimerRef =
             AccessTools.FieldRefAccess<BayDoor, float>("openTimer");
 
-        private static readonly List<Canopy> _closingCanopies = new List<Canopy>();
+        // One audio-reaction loop per aircraft at a time: vanilla's loop only
+        // ends once the canopy reaches its target, so a toggle reversed
+        // mid-travel would otherwise leave the old one running.
+        private static readonly ConditionalWeakTable<Aircraft, CancellationTokenSource> _canopyAudioLoops =
+            new ConditionalWeakTable<Aircraft, CancellationTokenSource>();
+
         private static readonly HashSet<CargoRamp> _heldRamps = new HashSet<CargoRamp>();
         private static readonly ConditionalWeakTable<Aircraft, CargoRamp[]> _rampCache =
             new ConditionalWeakTable<Aircraft, CargoRamp[]>();
@@ -106,15 +116,12 @@ namespace QOL_Realisim_Fixes
         // the mission that just ended.
         internal static void ClearAll()
         {
-            _closingCanopies.Clear();
             _heldRamps.Clear();
             SoundPropagation.CanopyOpenBlend = 0f;
         }
 
         internal static void Tick()
         {
-            TickCanopyClose();
-
             if (!GameManager.GetLocalAircraft(out Aircraft aircraft) || aircraft == null)
             {
                 SoundPropagation.CanopyOpenBlend = 0f;
@@ -203,9 +210,37 @@ namespace QOL_Realisim_Fixes
                 }
                 else
                 {
-                    _closingCanopies.Remove(canopy);
+                    ClosingRef(canopy) = false;
                     canopy.OpenHinges();
                 }
+            }
+            ReactCockpitAudio(aircraft, anyOpen ? 0f : 1f);
+        }
+
+        // Vanilla's canopy audio reaction (see the class header), restarted
+        // for the new target. Cancelling the previous loop skips its own
+        // final interior-sound switch, which the new loop takes care of.
+        private static void ReactCockpitAudio(Aircraft aircraft, float targetOpening)
+        {
+            if (UpdateCockpitSoundsMethod == null)
+            {
+                return;
+            }
+            if (_canopyAudioLoops.TryGetValue(aircraft, out CancellationTokenSource previous))
+            {
+                previous.Cancel();
+                previous.Dispose();
+                _canopyAudioLoops.Remove(aircraft);
+            }
+            CancellationTokenSource loop = CancellationTokenSource.CreateLinkedTokenSource(aircraft.destroyCancellationToken);
+            _canopyAudioLoops.Add(aircraft, loop);
+            try
+            {
+                UpdateCockpitSoundsMethod.Invoke(aircraft, new object[] { loop.Token, targetOpening });
+            }
+            catch (Exception e)
+            {
+                SoundPropagation.Log.LogWarning($"[Doors] Canopy audio reaction failed: {e.GetBaseException().Message}");
             }
         }
 
@@ -322,6 +357,7 @@ namespace QOL_Realisim_Fixes
             string jsonKey = aircraft.definition != null ? aircraft.definition.jsonKey : null;
             bool isDoors = jsonKey != null && DoorAircraftKeys.Contains(jsonKey);
 
+            bool startedClosing = false;
             foreach (Canopy canopy in canopies)
             {
                 if (!IsUsable(canopy) || OpenAmountRef(canopy) <= CanopyOpenThreshold)
@@ -330,11 +366,14 @@ namespace QOL_Realisim_Fixes
                 }
                 if (isDoors)
                 {
-                    BeginClose(canopy);
+                    // Re-checked every frame until the door is under the
+                    // threshold -- only the first frame actually starts it.
+                    startedClosing |= BeginClose(canopy);
                 }
                 else
                 {
-                    _closingCanopies.Remove(canopy);
+                    ClosingRef(canopy) = false;
+                    OpeningRef(canopy) = false;
 
                     // Most canopies are a separate mesh that gets its own
                     // rigidbody and collider when jettisoned, so a zero-thrust
@@ -360,23 +399,30 @@ namespace QOL_Realisim_Fixes
                     canopy.Eject();
                 }
             }
-        }
-
-        private static void BeginClose(Canopy canopy)
-        {
-            // Stops vanilla's own opening animation (Canopy.Update only
-            // advances while enabled && opening) so it can't fight ours.
-            OpeningRef(canopy) = false;
-            canopy.enabled = false;
-            if (!_closingCanopies.Contains(canopy))
+            if (startedClosing)
             {
-                _closingCanopies.Add(canopy);
+                ReactCockpitAudio(aircraft, 0f);
             }
         }
 
-        // Stops any close animation in progress -- used when vanilla opens the
-        // canopies itself (ejecting while landed), which then simply carries
-        // on from wherever they are.
+        // Hands the close to vanilla's own animation (Canopy.Update, at a
+        // third of the opening speed -- the same close the 0.35 spawn
+        // sequence plays). Returns false if it was already closing.
+        private static bool BeginClose(Canopy canopy)
+        {
+            if (ClosingRef(canopy) && canopy.enabled)
+            {
+                return false;
+            }
+            OpeningRef(canopy) = false;
+            canopy.CloseHinges();
+            return true;
+        }
+
+        // Stops any close in progress -- used when vanilla opens the canopies
+        // itself (ejecting while landed): "opening" already wins over
+        // "closing" in Canopy.Update, but a leftover closing flag would
+        // resume once the open finishes.
         internal static void CancelCanopyClose(Aircraft aircraft)
         {
             Canopy[] canopies = GetCanopies(aircraft);
@@ -386,47 +432,9 @@ namespace QOL_Realisim_Fixes
             }
             foreach (Canopy canopy in canopies)
             {
-                _closingCanopies.Remove(canopy);
-            }
-        }
-
-        private static void TickCanopyClose()
-        {
-            for (int i = _closingCanopies.Count - 1; i >= 0; i--)
-            {
-                Canopy canopy = _closingCanopies[i];
-                if (canopy == null || FiringRef(canopy))
+                if (canopy != null)
                 {
-                    _closingCanopies.RemoveAt(i);
-                    continue;
-                }
-
-                float speed = Mathf.Max(OpenSpeedRef(canopy), 0.1f);
-                float amount = OpenAmountRef(canopy) - speed * Time.deltaTime;
-                if (amount <= 0f)
-                {
-                    amount = 0f;
-                    _closingCanopies.RemoveAt(i);
-                }
-                OpenAmountRef(canopy) = amount;
-                AnimateHinges(canopy, amount);
-            }
-        }
-
-        // Same thing Canopy.Update does each frame while opening: every hinge's
-        // Animate(openAmount).
-        private static void AnimateHinges(Canopy canopy, float amount)
-        {
-            if (!(CanopyHingesField.GetValue(canopy) is Array hinges))
-            {
-                return;
-            }
-            object[] args = { amount };
-            foreach (object hinge in hinges)
-            {
-                if (hinge != null)
-                {
-                    HingeAnimateMethod.Invoke(hinge, args);
+                    ClosingRef(canopy) = false;
                 }
             }
         }

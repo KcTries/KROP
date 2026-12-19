@@ -5,8 +5,8 @@ namespace QOL_Realisim_Fixes
 {
     // Staggers lifeboat spawns over a random per-boat delay (see
     // LifeboatSpawnPatch) instead of every boat from a sinking ship
-    // appearing in the same instant. Same pending-list + driver shape as
-    // FragmentSim's own Tick() pattern elsewhere in this mod.
+    // appearing in the same instant, using a pending list ticked by a small
+    // driver component on the plugin's own GameObject.
     internal static class LifeboatSpawnQueue
     {
         private const int BeaconMaterialIndex = 5;

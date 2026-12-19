@@ -7,7 +7,7 @@ namespace QOL_Realisim_Fixes.Patches
 {
     // Vanilla's own NightVision.Update() (Postfix target here) only ever
     // adjusts postExposure/bloom threshold on the SAME Volume profile it
-    // already toggles enabled/disabled based on nightVisActive -- no color
+    // already toggles enabled/disabled based on whether NVG is on -- no color
     // tint or noise at all. Rather than build a second, separate Volume
     // (which would need its own render-layer/priority wiring to actually
     // take effect), this adds ChannelMixer and FilmGrain as overrides onto
@@ -65,18 +65,21 @@ namespace QOL_Realisim_Fixes.Patches
         // TryGet/Add are cheap dictionary-style lookups on a small profile,
         // so there's no real cost to just always re-checking rather than
         // trying to detect staleness some other way.
-        // Tracks vanilla's own nightVisActive state independent of this
+        // Tracks vanilla's own NVG on/off state independent of this
         // mod's "Enhanced NVGs" toggle below -- NightVisionAutoGain (a
         // separately toggleable feature) needs to know when NVG is on
         // regardless of whether tint/static/specks are enabled.
         internal static bool NightVisionActive { get; private set; }
 
-        private static void Postfix(bool ___nightVisActive, Volume ___postProcessing)
+        private static void Postfix(Volume ___postProcessing)
         {
-            NightVisionActive = ___nightVisActive;
+            // 0.35 dropped the separate nightVisActive flag -- NVG is on exactly
+            // when its own post-processing Volume is enabled.
+            bool nightVisActive = ___postProcessing != null && ___postProcessing.enabled;
+            NightVisionActive = nightVisActive;
             NightVisionTransitionOverlay.TickAnimation();
 
-            if (!___nightVisActive || !NightVisionConfig.Enabled.Value)
+            if (!nightVisActive || !NightVisionConfig.Enabled.Value)
             {
                 NightVisionSparkleOverlay.SetActive(false);
                 return;
