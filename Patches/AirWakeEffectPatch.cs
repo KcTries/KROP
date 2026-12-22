@@ -98,6 +98,11 @@ namespace QOL_Realisim_Fixes.Patches
         // the land dust, since only one texture was embedded.
         private static readonly Color WaterTint = new Color(0.80f, 0.90f, 0.95f, 1f);
 
+        // Powder snow kicked up over snowy ground (SnowSurface) -- a faintly
+        // blue white, brighter than the water spray.
+        internal static readonly Color SnowTint = new Color(0.95f, 0.97f, 1f, 1f);
+        private const float SnowSampleIntervalSeconds = 0.25f;
+
         // Index 0 = particles thrown to the aircraft's RIGHT (spin
         // clockwise as seen from in front of the aircraft), index 1 = LEFT
         // (counter-clockwise). From in front, the aircraft's right is the
@@ -118,6 +123,11 @@ namespace QOL_Realisim_Fixes.Patches
             public float TimeSinceDamp;
             public float Mass = ReferenceMassKg;
             public float NextMassRefreshTime;
+            public float Snow;
+            public float NextSnowSampleTime;
+            // Kopp-Etchells: this wake's dust can make rotors spark (bare
+            // terrain, not water spray or snow).
+            public KeDustSource[] DustSources;
         }
 
         private static readonly ConditionalWeakTable<Aircraft, AirWakeState> _states =
@@ -165,6 +175,7 @@ namespace QOL_Realisim_Fixes.Patches
             bool shouldPlay = __instance.speed >= MinSpeedMetersPerSecond && __instance.radarAlt <= MaxAltitudeMeters;
             if (!shouldPlay)
             {
+                SetSparking(state, false);
                 SetEmitting(state, __instance, false, "speed/altitude out of range");
                 return;
             }
@@ -217,10 +228,32 @@ namespace QOL_Realisim_Fixes.Patches
 
             if (!hitWater && !hitGround)
             {
+                SetSparking(state, false);
                 SetEmitting(state, __instance, false, "no ground/water hit");
                 return;
             }
             SetEmitting(state, __instance, true, hitWater ? "water hit" : "ground hit");
+
+            if (hitGround && RotorcraftEffectsConfig.SnowSpray.Value)
+            {
+                if (Time.timeSinceLevelLoad >= state.NextSnowSampleTime)
+                {
+                    state.NextSnowSampleTime = Time.timeSinceLevelLoad + SnowSampleIntervalSeconds;
+                    SnowSurface.Sample sample = SnowSurface.SampleAt(hitInfo.collider, hitInfo.point);
+                    state.Snow = sample.Snow;
+                    if (VerboseLoggingConfig.Enabled.Value && sample.OnTile)
+                    {
+                        SoundPropagation.Log.LogInfo(
+                            $"[SnowDiag] AirWake '{__instance.name}' mask={sample.Mask:F3} level={sample.Level:F2} snow={sample.Snow:F2}");
+                    }
+                }
+            }
+            else
+            {
+                state.Snow = 0f;
+            }
+
+            SetSparking(state, hitGround && !hitWater && state.Snow < 0.5f);
 
             Vector3 surfacePoint = new Vector3(aircraftPos.x, groundY + SpawnHeightMeters, aircraftPos.z);
             // The containers' own transforms play no part in where particles
@@ -248,6 +281,10 @@ namespace QOL_Realisim_Fixes.Patches
             Color tint = hitWater
                 ? WaterTint
                 : Color.Lerp(Color.white, AirWakeConfig.LandColor, AirWakeConfig.TintStrength);
+            if (!hitWater && state.Snow > 0f)
+            {
+                tint = Color.Lerp(tint, SnowTint, state.Snow);
+            }
             Color32 startColor = new Color(tint.r, tint.g, tint.b, alpha);
 
             Vector3 forward = horizontalVelocity / groundSpeed;
@@ -418,6 +455,21 @@ namespace QOL_Realisim_Fixes.Patches
         // logging on. Emission itself is just "stop calling Emit()" -- the
         // systems keep playing so already-emitted particles finish their own
         // lifetime instead of vanishing.
+        private static void SetSparking(AirWakeState state, bool sparking)
+        {
+            if (state.DustSources == null)
+            {
+                return;
+            }
+            for (int i = 0; i < state.DustSources.Length; i++)
+            {
+                if (state.DustSources[i] != null)
+                {
+                    state.DustSources[i].Sparking = sparking;
+                }
+            }
+        }
+
         private static void SetEmitting(AirWakeState state, Aircraft aircraft, bool emitting, string reason)
         {
             if (state.Emitting == emitting)
@@ -468,11 +520,13 @@ namespace QOL_Realisim_Fixes.Patches
             state.EffectObjects = new GameObject[2];
             state.Systems = new ParticleSystem[2];
             state.Renderers = new ParticleSystemRenderer[2];
+            state.DustSources = new KeDustSource[2];
             for (int i = 0; i < 2; i++)
             {
                 state.EffectObjects[i] = new GameObject(i == RightSystem ? "AirWakeEffect_Right" : "AirWakeEffect_Left");
                 state.Systems[i] = BuildSystem(state.EffectObjects[i], material);
                 state.Renderers[i] = state.EffectObjects[i].GetComponent<ParticleSystemRenderer>();
+                state.DustSources[i] = RotorcraftEffects.AddDustSource(state.Systems[i]);
             }
             ApplySpin(state);
             ApplyRenderSettings(state);

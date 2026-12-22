@@ -119,6 +119,15 @@ namespace QOL_Realisim_Fixes.Patches
                 return;
             }
 
+            // War Thunder booms off: aircraft get exactly vanilla's call
+            // (vanilla clip, vanilla position, no cooldown).
+            bool warThunder = WarThunderSonicBoomConfig.Enabled.Value;
+            if (!warThunder && source.pitch <= 1f)
+            {
+                source.PlayOneShot(clip, volumeScale);
+                return;
+            }
+
             float now = Time.timeSinceLevelLoad;
             if (_lastBoomTime.TryGetValue(source, out BoomTimeBox lastBoom) && now - lastBoom.Time < RetriggerCooldownSeconds)
             {
@@ -140,6 +149,16 @@ namespace QOL_Realisim_Fixes.Patches
             }
 
             bool isMissileBoom = source.pitch > 1f;
+
+            // Missile booms don't exist in vanilla; with War Thunder booms
+            // off they fall back to vanilla's own boom clip on the pitched-
+            // up missile source (still behind the retrigger cooldown above).
+            if (!warThunder)
+            {
+                source.PlayOneShot(clip, volumeScale);
+                return;
+            }
+
             CameraStateManager cam = SceneSingleton<CameraStateManager>.i;
             Vector3 position = GetEmissionPoint(source, cam);
             float distanceToListener = cam != null ? Vector3.Distance(position, cam.transform.position) : 0f;

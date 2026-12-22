@@ -11,7 +11,7 @@ namespace QOL_Realisim_Fixes
     // internal plumbing. Only the display name here, the .csproj
     // AssemblyName, and the deployed plugin folder name changed. Same
     // convention already used for the KaceyTronic-RWR rename.
-    [BepInPlugin("pavehog727.qolrealismfixes", "KROP", "1.2.0")]
+    [BepInPlugin("pavehog727.qolrealismfixes", "KROP", "1.2.5")]
     public class Plugin : BaseUnityPlugin
     {
         private void Awake()
@@ -22,6 +22,7 @@ namespace QOL_Realisim_Fixes
             DistanceLowpassConfig.Initialize(Config);
             CockpitLowpassConfig.Initialize(Config);
             MissileSonicBoomConfig.Initialize(Config);
+            WarThunderSonicBoomConfig.Initialize(Config);
             LifeboatConfig.Initialize(Config);
             NightVisionConfig.Initialize(Config); // also binds AutoGainConfig into the same section
             NightVisionAutoGain.EnsureSubscribed();
@@ -29,6 +30,7 @@ namespace QOL_Realisim_Fixes
             LifeboatSpawnQueue.EnsureDriver(gameObject);
             AirWakeConfig.Initialize(Config);
             ContrailConfig.Initialize(Config);
+            RotorcraftEffectsConfig.Initialize(Config);
             FuelExplosionConfig.Initialize(Config);
 
             PrepareTypesForPatching();
@@ -46,6 +48,7 @@ namespace QOL_Realisim_Fixes
 
             PeriodicCountermeasureControl.Initialize(Config, gameObject);
             AircraftDoorControl.Initialize(gameObject);
+            RotorcraftEffects.EnsureDriver(gameObject);
         }
 
         // Harmony copies a method's IL before patching it, asking the runtime
